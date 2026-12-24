@@ -9,8 +9,9 @@ root = pathlib.Path(sys.argv[1])
 def edit(name, old, new, times=1):
     p = root / name
     data = p.read_bytes()
-    old_b = old.replace("\n", "\r\n").encode("utf-8")
-    new_b = new.replace("\n", "\r\n").encode("utf-8")
+    eol = "\r\n" if b"\r\n" in data else "\n"
+    old_b = old.replace("\n", eol).encode("utf-8")
+    new_b = new.replace("\n", eol).encode("utf-8")
     found = data.count(old_b)
     if found != times:
         sys.exit(f"PATCH FAILED: {name}: expected {times} match(es), found {found}")
