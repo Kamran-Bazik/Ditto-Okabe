@@ -36,8 +36,8 @@ jobs:
       - name: Remove every checked-in program, library and key, so none can be used
         shell: bash
         run: |
-          find src -path src/.git -prune -o -type f \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.lib' -o -iname '*.pfx' -o -iname 'Cert*.zip' \) -print -delete
-          left=$(find src -path src/.git -prune -o -type f \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.lib' -o -iname '*.pfx' \) -print | wc -l)
+          find src -not -path 'src/.git/*' -type f \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.lib' -o -iname '*.pfx' -o -iname 'Cert*.zip' \) -print -delete
+          left=$(find src -not -path 'src/.git/*' -type f \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.lib' -o -iname '*.pfx' \) -print | wc -l)
           test "$left" -eq 0
 
       - name: Apply the Okabe patch
