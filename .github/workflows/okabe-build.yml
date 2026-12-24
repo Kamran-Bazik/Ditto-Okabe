@@ -1,0 +1,120 @@
+name: okabe-build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  VERSION: "3.25.146"
+  UPSTREAM: https://github.com/sabrogden/Ditto.git
+  SHA: a80fd3536bc407cac8cce43b5682022282ace983
+  ZLIB_URL: https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz
+  ZLIB_SHA256: 02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Get this repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Get Ditto at the audited commit and zlib by sha256
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git init -q src
+          git -C src fetch -q --depth 1 "$UPSTREAM" "$SHA"
+          git -C src checkout -q FETCH_HEAD
+          test "$(git -C src rev-parse HEAD)" = "$SHA"
+          curl -fsSL --retry 5 -o zlib.tar.gz "$ZLIB_URL"
+          echo "$ZLIB_SHA256 *zlib.tar.gz" | sha256sum -c -
+          tar xzf zlib.tar.gz
+          mv zlib-1.4 zlib
+
+      - name: Remove every checked-in program, library and key, so none can be used
+        shell: bash
+        run: |
+          find src -path src/.git -prune -o -type f \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.lib' -o -iname '*.pfx' -o -iname 'Cert*.zip' \) -print -delete
+          left=$(find src -path src/.git -prune -o -type f \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.lib' -o -iname '*.pfx' \) -print | wc -l)
+          test "$left" -eq 0
+
+      - name: Apply the Okabe patch
+        shell: bash
+        run: |
+          python -I okabe/patch.py src
+          if grep -n 'CheckForUpdates", TRUE' src/src/Options.cpp; then exit 1; fi
+          if grep -rn 'password = %s' src/src; then exit 1; fi
+          if grep -niE 'sqcloud|lz4|httplib' src/CP_Main.vcxproj | grep ClCompile; then exit 1; fi
+          git -C src diff --stat
+
+      - name: Build and test zlib
+        shell: cmd
+        run: |
+          for /f "delims=" %%i in ('"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath') do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cd zlib
+          nmake -nologo -f win32/Makefile.msc zlib.lib example.exe || exit /b 1
+          example.exe || exit /b 1
+
+      - name: Build Ditto
+        shell: pwsh
+        run: |
+          python -I okabe/zlib_standin.py src zlib
+          if ($LASTEXITCODE -ne 0) { throw 'zlib stand-in failed' }
+          $msb = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          & $msb src/CP_Main_10.sln /nologo /m /v:m /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143
+          if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+
+      - name: Collect the portable folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory app, app/Addins, app/Language, app/Themes | Out-Null
+          Copy-Item src/Release64/Ditto.exe, src/Release64/ICU_Loader.dll app/
+          Copy-Item src/Release64/Addins/DittoUtil.dll app/Addins/
+          Copy-Item src/DittoSetup/portable app/portable
+          Copy-Item src/Debug/Language/*.xml app/Language/
+          Copy-Item src/Debug/Themes/*.xml app/Themes/
+          Copy-Item src/LICENSE app/LICENSE.txt
+          Copy-Item zlib/LICENSE app/LICENSE-zlib.txt
+          Copy-Item README.md app/README-Okabe.md
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $v = (Get-Content "$vs\VC\Auxiliary\Build\Microsoft.VCRedistVersion.default.txt").Trim()
+          $red = "$vs\VC\Redist\MSVC\$v\x64"
+          Copy-Item "$red\Microsoft.VC143.CRT\vcruntime140.dll", "$red\Microsoft.VC143.CRT\vcruntime140_1.dll", "$red\Microsoft.VC143.CRT\msvcp140.dll", "$red\Microsoft.VC143.MFC\mfc140u.dll" app/
+          foreach ($f in Get-ChildItem app -Include *.exe, *.dll -Recurse) {
+            $s = Get-AuthenticodeSignature $f
+            "$($f.Name): $($s.Status) $($s.SignerCertificate.Subject)"
+            $want = if ($f.Name -match '^(vcruntime|msvcp|mfc)') { 'Valid' } else { 'NotSigned' }
+            if ($s.Status -ne $want) { throw "expected $want" }
+          }
+          (Get-Item app/Ditto.exe).VersionInfo | Format-List FileVersion, ProductVersion
+          if ((Get-ChildItem app/Language).Count -lt 25) { throw 'languages are missing' }
+          Copy-Item app gui -Recurse
+
+      - name: Start it, copy a text, check where the data goes
+        shell: pwsh
+        run: ./okabe/smoke-test.ps1 -App (Resolve-Path gui).Path -Shot "$PWD\gui.png"
+
+      - name: Keep the screenshot
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-screenshot
+          path: gui.png
+          if-no-files-found: warn
+
+      - name: Pack
+        shell: bash
+        run: |
+          mkdir out
+          mv app Ditto-okabe
+          7z a -tzip "out/Ditto-$VERSION-okabe-run${GITHUB_RUN_NUMBER}-portable-win64.zip" Ditto-okabe > /dev/null
+          (cd out && sha256sum *.zip | tee SHA256SUMS.txt)
+          (cd Ditto-okabe && find . -type f \( -name '*.exe' -o -name '*.dll' \) -exec sha256sum {} +)
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Ditto-okabe
+          path: out/
