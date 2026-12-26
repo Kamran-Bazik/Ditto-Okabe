@@ -47,6 +47,7 @@ jobs:
           if grep -n 'CheckForUpdates", TRUE' src/src/Options.cpp; then exit 1; fi
           if grep -rn 'password = %s' src/src; then exit 1; fi
           if grep -niE 'sqcloud|lz4|httplib' src/CP_Main.vcxproj | grep ClCompile; then exit 1; fi
+          python -I okabe/look.py src look-originals
           git -C src diff --stat
 
       - name: Build and test zlib
@@ -70,7 +71,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory app, app/Addins, app/Language, app/Themes | Out-Null
-          Copy-Item src/Release64/Ditto.exe, src/Release64/ICU_Loader.dll app/
+          Copy-Item src/Release64/Ditto.exe app/Ditto-Okabe.exe
+          Copy-Item src/Release64/ICU_Loader.dll app/
           Copy-Item src/Release64/Addins/DittoUtil.dll app/Addins/
           Copy-Item src/DittoSetup/portable app/portable
           Copy-Item src/Debug/Language/*.xml app/Language/
@@ -88,9 +90,15 @@ jobs:
             $want = if ($f.Name -match '^(vcruntime|msvcp|mfc)') { 'Valid' } else { 'NotSigned' }
             if ($s.Status -ne $want) { throw "expected $want" }
           }
-          (Get-Item app/Ditto.exe).VersionInfo | Format-List FileVersion, ProductVersion
+          (Get-Item app/Ditto-Okabe.exe).VersionInfo | Format-List FileVersion, ProductVersion
           if ((Get-ChildItem app/Language).Count -lt 25) { throw 'languages are missing' }
           Copy-Item app gui -Recurse
+
+      - name: Check the exe name and its icons
+        shell: bash
+        run: |
+          test ! -e app/Ditto.exe
+          python -I okabe/check_exe.py app/Ditto-Okabe.exe --icon src/res/Ditto2.ico --also src/res/Ditto2_NoCopyCb.ico --also src/res/Ditto2_NoDb.ico
 
       - name: Start it, copy a text, check where the data goes
         shell: pwsh

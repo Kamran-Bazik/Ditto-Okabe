@@ -1,8 +1,10 @@
 # Start the real program in its portable folder, copy some text, check where the data goes, close it. PowerShell 7.
 param([string]$App, [string]$Shot)
 $ErrorActionPreference = 'Stop'
-$exe = Join-Path $App 'Ditto.exe'
+$exe = Join-Path $App 'Ditto-Okabe.exe'
 $user = Join-Path $env:APPDATA 'Ditto'
+# A program under the old name in the same folder must count as the same Ditto (one database, one program).
+$name = "Ditto Is Now Running $(Join-Path $App 'Ditto.exe')" -replace '\\', '_'
 if (Test-Path $user) { throw "$user exists before the test" }
 $p = Start-Process $exe -PassThru
 $net = @()
@@ -24,6 +26,9 @@ $bmp = [Drawing.Bitmap]::new($r.Width, $r.Height)
 [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
 $bmp.Save($Shot)
 $p.Refresh()
+$m = $null
+if (-not [Threading.Mutex]::TryOpenExisting($name, [ref]$m)) { throw 'the single-instance name of the old Ditto.exe is not held' }
+$m.Dispose()
 'modules loaded from the app folder:'
 $mods = @($p.Modules | Where-Object { $_.FileName -like "$App*" } | ForEach-Object ModuleName); $mods
 foreach ($m in 'ICU_Loader.dll', 'mfc140u.dll', 'vcruntime140.dll') { if ($m -notin $mods) { throw "$m was not loaded from the app folder" } }
